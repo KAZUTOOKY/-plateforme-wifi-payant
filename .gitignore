@@ -1,0 +1,9 @@
+node_modules/
+dist/
+coverage/
+.env
+.env.*
+!.env.example
+apps/api/.env
+apps/web/.env
+infrastructure/docker/.env

@@ -1,0 +1,439 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum AdminRole {
+  SUPER_ADMIN
+  ADMIN
+  SUPPORT
+}
+
+enum AdminStatus {
+  ACTIVE
+  DISABLED
+}
+
+enum CustomerStatus {
+  ACTIVE
+  SUSPENDED
+  PENDING_VERIFICATION
+  DELETED
+}
+
+enum CustomerOtpPurpose {
+  LOGIN
+  PHONE_CHANGE
+}
+
+enum PurchaseStatus {
+  PENDING
+  PAID
+  FAILED
+  CANCELLED
+}
+
+enum PlanStatus {
+  DRAFT
+  ACTIVE
+  INACTIVE
+  ARCHIVED
+}
+
+enum ValidityStartRule {
+  PAYMENT_CONFIRMED
+  FIRST_CONNECTION
+}
+
+enum PaymentProvider {
+  SIMULATED
+  CINETPAY
+}
+
+enum PaymentMethod {
+  ORANGE_MONEY
+  MTN_MOBILE_MONEY
+  WAVE
+}
+
+enum PaymentStatus {
+  INITIALIZED
+  PENDING
+  CONFIRMED
+  FAILED
+  CANCELLED
+  EXPIRED
+  UNKNOWN
+}
+
+enum AccessPassStatus {
+  READY
+  DEVICE_BINDING_PENDING
+  PENDING_PROVISIONING
+  PROVISIONING
+  AUTHORIZED
+  ACTIVE
+  PAUSED
+  PROVISIONING_FAILED
+  EXPIRED
+  REVOKED
+}
+
+enum AccessProvisioningJobStatus {
+  PENDING
+  PROCESSING
+  SUCCEEDED
+  RETRY
+  FAILED
+  DEAD_LETTER
+}
+
+enum AccessProvisioningOperation {
+  PROVISION
+  AUTHORIZE
+  SUSPEND
+  RESUME
+  REVOKE
+  GET_STATUS
+}
+
+enum DeviceBindingStatus {
+  ACTIVE
+  REVOKED
+}
+
+enum AccessSessionStatus {
+  OPEN
+  CLOSED
+}
+
+model AdminUser {
+  id              String         @id @default(uuid()) @db.Uuid
+  name            String
+  email           String         @unique
+  passwordHash    String
+  role            AdminRole      @default(ADMIN)
+  status          AdminStatus    @default(ACTIVE)
+  lastLoginAt     DateTime?
+  createdAt       DateTime       @default(now())
+  updatedAt       DateTime       @updatedAt
+  refreshTokens   RefreshToken[]
+  auditLogs       AuditLog[]
+  customerNotes   CustomerNote[]
+}
+
+model RefreshToken {
+  id         String    @id @default(uuid()) @db.Uuid
+  tokenHash  String    @unique
+  adminId    String    @db.Uuid
+  expiresAt  DateTime
+  revokedAt  DateTime?
+  createdAt  DateTime  @default(now())
+  admin      AdminUser @relation(fields: [adminId], references: [id], onDelete: Cascade)
+
+  @@index([adminId, expiresAt])
+}
+
+model Customer {
+  id              String                  @id @default(uuid()) @db.Uuid
+  identifier      String                  @unique
+  phone           String?                 @unique
+  phoneVerifiedAt DateTime?
+  status          CustomerStatus          @default(ACTIVE)
+  lastLoginAt     DateTime?
+  createdAt       DateTime                @default(now())
+  updatedAt       DateTime                @updatedAt
+  purchases       Purchase[]
+  sessions        CustomerSession[]
+  otpChallenges   CustomerOtpChallenge[]
+  notes           CustomerNote[]
+}
+
+model CustomerSession {
+  id         String    @id @default(uuid()) @db.Uuid
+  tokenHash  String    @unique
+  customerId String    @db.Uuid
+  expiresAt  DateTime
+  revokedAt  DateTime?
+  createdAt  DateTime  @default(now())
+  customer   Customer @relation(fields: [customerId], references: [id], onDelete: Cascade)
+
+  @@index([customerId, expiresAt])
+}
+
+model CustomerOtpChallenge {
+  id         String             @id @default(uuid()) @db.Uuid
+  phoneHash  String
+  customerId String?            @db.Uuid
+  purpose    CustomerOtpPurpose
+  codeHash   String
+  attempts   Int                @default(0)
+  expiresAt  DateTime
+  consumedAt DateTime?
+  createdAt  DateTime           @default(now())
+  customer   Customer?          @relation(fields: [customerId], references: [id], onDelete: Cascade)
+
+  @@index([phoneHash, purpose, createdAt])
+  @@index([customerId, purpose, createdAt])
+}
+
+model CustomerNote {
+  id            String     @id @default(uuid()) @db.Uuid
+  customerId    String     @db.Uuid
+  authorAdminId String?    @db.Uuid
+  content       String
+  createdAt     DateTime   @default(now())
+  customer      Customer   @relation(fields: [customerId], references: [id], onDelete: Restrict)
+  authorAdmin   AdminUser? @relation(fields: [authorAdminId], references: [id], onDelete: SetNull)
+
+  @@index([customerId, createdAt])
+}
+
+model Plan {
+  id                      String             @id @default(uuid()) @db.Uuid
+  name                    String             @db.VarChar(100)
+  shortDescription       String?            @db.VarChar(500)
+  description             String?
+  icon                    String?            @db.VarChar(48)
+  price                   Int
+  currency                String             @default("XOF") @db.VarChar(3)
+  durationSeconds         Int
+  validitySeconds         Int?
+  validityStartRule       ValidityStartRule  @default(PAYMENT_CONFIRMED)
+  downloadSpeedLimitKbps  Int?
+  uploadSpeedLimitKbps    Int?
+  dataQuotaBytes          BigInt?
+  conditions              String?
+  status                  PlanStatus         @default(DRAFT)
+  displayOrder            Int                @default(0)
+  featured                Boolean            @default(false)
+  archivedAt              DateTime?
+  createdAt               DateTime           @default(now())
+  updatedAt               DateTime           @updatedAt
+  purchases               Purchase[]
+
+  @@index([status, displayOrder, createdAt])
+}
+
+model Purchase {
+  id                       String             @id @default(uuid()) @db.Uuid
+  customerId               String             @db.Uuid
+  planId                   String             @db.Uuid
+  planNameSnapshot         String
+  shortDescriptionSnapshot String?
+  descriptionSnapshot      String?
+  amount                   Int
+  currency                 String             @default("XOF")
+  durationSeconds          Int
+  validitySecondsSnapshot  Int?
+  validityStartRule         ValidityStartRule  @default(PAYMENT_CONFIRMED)
+  conditionsSnapshot       String?
+  status                   PurchaseStatus     @default(PENDING)
+  paidAt                    DateTime?
+  createdAt                DateTime           @default(now())
+  customer                 Customer           @relation(fields: [customerId], references: [id], onDelete: Restrict)
+  plan                     Plan               @relation(fields: [planId], references: [id], onDelete: Restrict)
+  payments                 Payment[]
+  accessPass               AccessPass?
+
+  @@index([customerId, createdAt])
+  @@index([status, createdAt])
+}
+
+model Payment {
+  id                         String          @id @default(uuid()) @db.Uuid
+  purchaseId                 String          @db.Uuid
+  provider                   PaymentProvider @default(SIMULATED)
+  paymentMethod              PaymentMethod
+  merchantTransactionReference String        @unique
+  externalReference          String          @unique
+  providerTransactionId      String?
+  notifyTokenHash            String?
+  amount                     Int
+  currency                   String          @default("XOF")
+  status                     PaymentStatus   @default(INITIALIZED)
+  checkoutUrl                String?
+  idempotencyKey             String          @unique
+  confirmedAt                DateTime?
+  expiresAt                  DateTime?
+  createdAt                  DateTime        @default(now())
+  updatedAt                  DateTime        @updatedAt
+  purchase                   Purchase        @relation(fields: [purchaseId], references: [id], onDelete: Restrict)
+  events                     PaymentEvent[]
+
+  @@index([purchaseId, status])
+  @@index([provider, status, createdAt])
+  @@index([providerTransactionId])
+}
+
+model PaymentEvent {
+  id               String          @id @default(uuid()) @db.Uuid
+  paymentId        String          @db.Uuid
+  provider         PaymentProvider
+  providerEventId  String?
+  providerStatus   String
+  eventType        String
+  signatureVerified Boolean        @default(false)
+  payloadHash      String
+  receivedAt       DateTime        @default(now())
+  processedAt      DateTime?
+  processingStatus String
+  payment          Payment         @relation(fields: [paymentId], references: [id], onDelete: Restrict)
+
+  @@unique([provider, providerEventId])
+  @@index([paymentId, receivedAt])
+}
+
+model AccessPass {
+  id              String           @id @default(uuid()) @db.Uuid
+  purchaseId      String           @unique @db.Uuid
+  initialSeconds  Int
+  remainingSeconds Int
+  status          AccessPassStatus @default(READY)
+  activatedAt     DateTime?
+  validUntil      DateTime?
+  expiresAt       DateTime?
+  revokedAt       DateTime?
+  createdAt       DateTime         @default(now())
+  purchase        Purchase         @relation(fields: [purchaseId], references: [id], onDelete: Restrict)
+  deviceBinding   DeviceBinding?
+  sessions        AccessSession[]
+  events          SessionEvent[]
+  accessEvents    AccessEvent[]
+  provisioningJobs AccessProvisioningJob[]
+  timeLedger        AccessTimeLedger[]
+}
+
+model DeviceBinding {
+  id             String              @id @default(uuid()) @db.Uuid
+  accessPassId   String              @unique @db.Uuid
+  deviceIdentifier String
+  identityType   String              @default("NETWORK_TOKEN")
+  trustedDeviceIdentifier String?
+  status         DeviceBindingStatus @default(ACTIVE)
+  boundAt        DateTime            @default(now())
+  lastUsedAt     DateTime?
+  lastSeenAt     DateTime?
+  revokedAt      DateTime?
+  accessPass     AccessPass          @relation(fields: [accessPassId], references: [id], onDelete: Restrict)
+
+  @@index([deviceIdentifier, status])
+}
+
+model AccessSession {
+  id              String              @id @default(uuid()) @db.Uuid
+  accessPassId    String              @db.Uuid
+  sessionId       String              @unique
+  connectedAt     DateTime            @default(now())
+  disconnectedAt  DateTime?
+  consumedSeconds Int                 @default(0)
+  routerId        String?
+  radiusSessionId String?
+  lastAccountingAt DateTime?
+  lastReportedSessionSeconds Int     @default(0)
+  reconciliationRequired Boolean      @default(false)
+  reconciliationReason String?
+  status          AccessSessionStatus @default(OPEN)
+  accessPass      AccessPass          @relation(fields: [accessPassId], references: [id], onDelete: Restrict)
+  events          SessionEvent[]
+  ledger          AccessTimeLedger[]
+
+  @@index([accessPassId, status])
+  @@index([routerId, radiusSessionId])
+  @@unique([routerId, radiusSessionId])
+}
+
+enum AccessTimeMovementType {
+  SESSION_CONSUMPTION
+  ADMIN_ADJUSTMENT
+  EXPIRATION
+  REFUND_ADJUSTMENT
+}
+
+model AccessTimeLedger {
+  id                    String                  @id @default(uuid()) @db.Uuid
+  accessPassId          String                  @db.Uuid
+  sessionId             String?
+  eventId               String                  @unique
+  movementType          AccessTimeMovementType
+  secondsConsumed       Int                     @default(0)
+  remainingBeforeSeconds Int
+  remainingAfterSeconds  Int
+  eventTimestamp        DateTime
+  createdAt             DateTime                @default(now())
+  accessPass            AccessPass              @relation(fields: [accessPassId], references: [id], onDelete: Restrict)
+  session               AccessSession?          @relation(fields: [sessionId], references: [id], onDelete: Restrict)
+
+  @@index([accessPassId, createdAt])
+  @@index([sessionId, createdAt])
+}
+
+model SessionEvent {
+  id                String       @id @default(uuid()) @db.Uuid
+  accessPassId      String       @db.Uuid
+  sessionId         String?      @db.Uuid
+  source            String
+  externalEventId   String?
+  type              String
+  receivedAt        DateTime     @default(now())
+  details           Json?
+  accessPass        AccessPass   @relation(fields: [accessPassId], references: [id], onDelete: Restrict)
+  session           AccessSession? @relation(fields: [sessionId], references: [id], onDelete: Restrict)
+
+  @@unique([source, externalEventId])
+  @@index([accessPassId, receivedAt])
+}
+
+model AccessProvisioningJob {
+  id             String                     @id @default(uuid()) @db.Uuid
+  accessPassId   String                     @db.Uuid
+  operation      AccessProvisioningOperation
+  idempotencyKey String                     @unique
+  status         AccessProvisioningJobStatus @default(PENDING)
+  attempts       Int                        @default(0)
+  maxAttempts    Int                        @default(8)
+  nextAttemptAt  DateTime                   @default(now())
+  lastAttemptAt  DateTime?
+  lastErrorCode  String?
+  lastErrorMessage String?
+  createdAt      DateTime                   @default(now())
+  updatedAt      DateTime                   @updatedAt
+  accessPass     AccessPass                 @relation(fields: [accessPassId], references: [id], onDelete: Restrict)
+
+  @@index([status, nextAttemptAt])
+  @@index([accessPassId, createdAt])
+}
+
+model AccessEvent {
+  id             String   @id @default(uuid()) @db.Uuid
+  accessPassId   String   @db.Uuid
+  eventType      String
+  previousStatus AccessPassStatus?
+  newStatus      AccessPassStatus?
+  source         String
+  idempotencyKey String   @unique
+  details        Json?
+  createdAt      DateTime @default(now())
+  accessPass     AccessPass @relation(fields: [accessPassId], references: [id], onDelete: Restrict)
+
+  @@index([accessPassId, createdAt])
+  @@index([eventType, createdAt])
+}
+
+model AuditLog {
+  id          String     @id @default(uuid()) @db.Uuid
+  adminId     String?    @db.Uuid
+  action      String
+  resource    String
+  resourceId  String?
+  details     Json?
+  createdAt   DateTime   @default(now())
+  admin       AdminUser? @relation(fields: [adminId], references: [id], onDelete: SetNull)
+
+  @@index([resource, resourceId, createdAt])
+  @@index([adminId, createdAt])
+}

@@ -1,228 +1,211 @@
-# Plateforme Wi-Fi Payant — Côte d'Ivoire
+# Plateforme Wi-Fi payant — Côte d'Ivoire
 
-Plateforme Cloud de Wi-Fi payant automatisé : le client ouvre le portail, choisit un forfait,
-paie par Mobile Money, et reçoit un accès Internet à durée contrôlée — **une seule connexion
-compte le temps, une déconnexion le met en pause**.
+Monorepo pour une plateforme de Wi-Fi payant. **Étape actuelle : PROMPT 11 — tableau de bord central administrateur.** La base comprend l'API NestJS, l'administration React, le portail client, PostgreSQL/Prisma, les paiements simulés, les droits d'accès, le chronomètre et les agrégations opérationnelles.
 
-> **Étape actuelle (PROMPT 08) — moteur automatique de gestion des accès Wi-Fi.**
-> Chaque paiement confirmé produit un droit d'accès unique (idempotent), associé à un seul
-> appareil de confiance, provisionné via une file de tâches persistante (Transactional
-> Outbox, reprises automatiques, DEAD_LETTER administrable) et piloté par une machine à
-> états stricte (`READY → DEVICE_BINDING_PENDING → PENDING_PROVISIONING → PROVISIONING →
-> AUTHORIZED → ACTIVE`, pause/reprise, expiration, révocation). L'autorisation réseau reste
-> **SIMULÉE** (fournisseur MOCK explicitement identifié — MikroTik RouterOS v7 et RADIUS au
-> PROMPT 10 ; `ACCESS_LIVE_ENABLED=true` est refusé au démarrage). Voir
-> [docs/acces-automatique.md](docs/acces-automatique.md).
+> **SIMULATION uniquement.** Aucun paiement Mobile Money, portail captif de production, RADIUS, routeur MikroTik ou tunnel WireGuard n'est intégré. Les endpoints de simulation ne commandent pas Internet et ne doivent jamais être présentés comme une autorisation réseau réelle. Le serveur refuse le démarrage en production tant que ces intégrations ne sont pas construites.
 
-> Rappel des étapes précédentes — comptes clients OTP et forfaits (P05-06), portail
-> captif + QR (P04), socle technique et moteur de temps (P02-03). Le portail `/portal`
-> détecte les redirections Hotspot (paramètres normalisés via une
-> whitelist), enregistre le contexte de navigation avec validation serveur de l'URL de
-> retour, propose un parcours de secours pour les mini-navigateurs captifs, et un outil
-> opérateur « QR & Portail » (QR du portail + QR Wi-Fi, génération/décodage locaux). Les
-> paiements Mobile Money réels, les webhooks, la configuration réelle du MikroTik, RADIUS en
-> production et le tunnel WireGuard restent **volontairement hors périmètre** (étapes
-> suivantes). Tout ce qui est simulé est explicitement identifié (voir
-> [docs/simulation.md](docs/simulation.md), le bandeau visible dans le portail et les
-> mentions « Simulation » sur chaque écran concerné).
+L'architecture cible et les décisions restant à valider sont décrites dans [docs/architecture.md](docs/architecture.md).
 
----
+## Stack
 
-## 1. Vue d'ensemble
-
-| Élément | Choix |
+| Partie | Technologie |
 | --- | --- |
-| Monorepo | pnpm workspaces — `apps/api`, `apps/web`, `packages/shared` |
-| Backend | NestJS 11 + TypeScript strict + Prisma 6 |
-| Base de données | PostgreSQL 17 (migrations versionnées, contraintes CHECK) |
-| Frontend | React 19 + Vite 7 + react-router 7 (TypeScript strict) |
-| Authentification admin | Argon2id + JWT d'accès court + refresh token rotatif **révocable en base** |
-| Paiement (étape 2) | **SIMULATION** — agrégateurs Mobile Money aux étapes suivantes |
-| Réseau (étape 2) | Passerelle **simulée** derrière une interface abstraite (MikroTik/RADIUS plus tard) |
-| QR (PROMPT 04) | Génération + décodage **locaux** (lib `qrcode` + jsQR) — aucun service tiers |
+| Monorepo | pnpm workspaces |
+| API | NestJS 11, TypeScript strict, API REST |
+| Base | PostgreSQL 17, Prisma 6, migrations versionnées |
+| Web | React 19, Vite 7, React Router 7, TypeScript strict |
+| Auth admin | Argon2id, access JWT court, refresh token HttpOnly rotatif et haché en base |
+| Réseau | Adaptateur `SIMULATION` seulement; aucune connexion réelle |
 
-```
-apps/
-  api/     → NestJS (auth, admins, plans, purchases, access/moteur de temps, audit, stats, health,
-             portal — y compris portail captif + contexte de navigation + config QR, PROMPT 04)
-  web/     → React (console admin + PORTAIL CLIENT : accueil, forfaits, récapitulatif, paiement,
-             session, aide — + détection Hotspot, secours navigateur captif, page « QR & Portail »)
-packages/
-  shared/  → contrats typés partagés (énumérations, DTO, alias Hotspot, formatage)
-infrastructure/
-  docker/  → PostgreSQL de développement (docker compose)
-docs/      → architecture, API, moteur de temps, périmètre de simulation, portail client,
-             intégration MikroTik, walled garden
-scripts/   → PostgreSQL embarqué sans Docker, vérification bout-en-bout, captures d'écran,
-             finalisation des captures
+```text
+apps/api/           API REST, auth, forfaits, accès simulés, health
+apps/web/           portail client, connexion admin et tableau de bord
+packages/shared/    statuts et contrats partagés
+infrastructure/     PostgreSQL de développement et de test
+docs/               architecture cible et notes du portail captif
 ```
 
-## 2. Démarrage rapide (développement)
+## Prérequis
 
-Prérequis : Node.js ≥ 20.19 (24 conseillé), pnpm 10 (`npm i -g pnpm@10`),
-Docker — ou le mode embarqué ci-dessous.
+- Node.js 20.19 ou plus récent.
+- pnpm 12.
+- Docker avec Docker Compose, ou PostgreSQL 17 local.
+
+## Démarrage local
 
 ```bash
-# 1. Dépendances
 pnpm install
-
-# 2. PostgreSQL (choisir UNE option)
-cp infrastructure/docker/.env.example infrastructure/docker/.env
-pnpm db:up                    # option A : Docker
-pnpm db:up:local              # option B : PostgreSQL embarqué (sans Docker, sans droit root)
-
-# 3. Configuration de l'API
+pnpm db:up
 cp apps/api/.env.example apps/api/.env
-#    → définir BOOTSTRAP_SUPER_ADMIN_EMAIL / BOOTSTRAP_SUPER_ADMIN_PASSWORD
-
-# 4. Migrations + client Prisma
-pnpm db:migrate:deploy
-
-# 5. Premier super administrateur (idempotent, aucun compte universel)
-pnpm api:bootstrap
-
-# 6. Forfaits de démonstration (prix PROVISOIRES, modifiables depuis la console)
-pnpm api:seed:plans
-
-# 7. Lancer API + web
-pnpm dev
-#    API : http://localhost:3000/api   (health : /api/health)
-#    Web : http://localhost:5173
-#    Portail client : http://localhost:5173/portal
-#    Console admin  : http://localhost:5173/login
 ```
 
-> Astuce (conteneur/aperçu) : montage utilisé dans le bac à sable — l'API écoute sur **4000**,
-> le web sur **3000** et proxifie `/api` vers 4000 :
->
-> ```bash
-> # API (port 4000) — le conteneur expose une variable DATABASE_URL parasite :
-> # on la force explicitement à chaque commande impliquant l'API ou Prisma.
-> DATABASE_URL="postgresql://wifi:dev123@localhost:5432/wifi_platform" PORT=4000 \
->   pnpm --filter @wifi/api run dev
->
-> # Web (port 3000, proxy /api → 4000)
-> PORT=3000 API_PROXY_TARGET=http://localhost:4000 pnpm --filter @wifi/web run dev
-> ```
->
-> Les tests e2e exigent la base de test :
-> `DATABASE_URL="postgresql://wifi:dev123@localhost:5432/wifi_platform_test" pnpm test:e2e`.
+Dans `apps/api/.env`, définissez un `JWT_ACCESS_SECRET` aléatoire d'au moins 32 caractères et les deux valeurs `BOOTSTRAP_SUPER_ADMIN_EMAIL` / `BOOTSTRAP_SUPER_ADMIN_PASSWORD` (mot de passe d'au moins 12 caractères). Ne partagez pas ce fichier et ne le commitez pas. La valeur de base de données du modèle correspond uniquement au service PostgreSQL local Compose.
 
-Connexion à la console : `http://localhost:5173/login` avec les identifiants choisis au point 3.
-
-## 3. Scripts principaux
-
-| Commande | Rôle |
-| --- | --- |
-| `pnpm dev` | API (node --watch + ts-node) + web (Vite) en parallèle |
-| `pnpm build` | Builds de production des trois paquets |
-| `pnpm typecheck` / `pnpm lint` | Vérification TypeScript / ESLint (flat config) |
-| `pnpm db:up` / `pnpm db:down` | PostgreSQL via Docker |
-| `pnpm db:up:local` / `pnpm db:down:local` | PostgreSQL embarqué (développement sans Docker) |
-| `pnpm db:migrate:dev` | Nouvelle migration depuis `apps/api/prisma/schema.prisma` |
-| `pnpm db:migrate:deploy` | Applique les migrations à la base de développement |
-| `pnpm db:migrate:deploy:test` | Applique les migrations à la base de test |
-| `pnpm api:bootstrap` | Initialise le premier super administrateur (idempotent) |
-| `pnpm api:seed:plans` | Forfaits de démonstration (prix provisoires, upsert idempotent) |
-| `pnpm test:e2e` | Tests e2e API (base `wifi_platform_test` requise, cf. CI) |
-| `pnpm test:web` | Tests du portail et de la console (Vitest + Testing Library) |
-| `pnpm verify` | typecheck + lint + tests e2e + tests web + builds (ce que fait la CI) |
-| `bash scripts/verify-flow.sh` | Démonstration bout-en-bout sur l'API démarrée |
-| `node scripts/screenshot-portal.mjs` | Captures d'écran multi-largeurs + contrôle responsive (0 débordement) — `--wifi-demo` pour la démo QR Wi-Fi (API relancée avec `WIFI_QR_ENABLED=true`) |
-| `node scripts/finalize-p04-captures.mjs <dossier>` | Fusionne les passes de captures en un dossier de référence |
-
-## 4. Tests
-
-**33 tests e2e API** (Jest + supertest, vraie base PostgreSQL de test) couvrant les 14 scénarios
-exigés au PROMPT 02 (création admin, connexion, refus d'identifiants, permissions, forfaits,
-achats simulés, activation, pause/reprise, expiration, double événement, deux appareils, temps
-jamais négatif, persistance après redémarrage, révocation, tableau de bord réel) **+ 3 tests de
-la surface publique du portail** (PROMPT 03) **+ 14 tests du portail captif** (PROMPT 04 :
-config publique sans secret, contexte direct/hotspot simulé, URL de retour autorisée vs
-malveillante (5 vecteurs), validation MAC/IP/whitelist, 404/410, CSRF, rate limiter unitaire,
-achat avec contexte, config console, et **séparation simulation/production vérifiée en
-conditions réelles** — suite dédiée construite avec `SIMULATION_MODE=false`).
-
-**40 tests web** (Vitest + Testing Library) couvrant les 11 exigences du PROMPT 03 : accueil,
-navigation, chargement des forfaits, sélection, récapitulatif, choix du moyen de paiement,
-états de paiement, états de connexion, erreurs API, responsive (voir captures), non-régression
-de la console d'administration **+ 15 tests PROMPT 04** : contexte direct/hotspot simulé,
-URL bloquée, états 8-9 (déjà connecté / expiré), secours navigateur captif, séparation
-simulation/production côté client, et **QR round-trip réel en environnement Node**
-(génération → décodage jsQR → payload exact) + page console QR.
+Puis :
 
 ```bash
-pnpm db:up            # ou db:up:local
-pnpm db:migrate:deploy:test
-pnpm test:e2e         # API
-pnpm test:web         # portail + console
+pnpm db:migrate:deploy
+pnpm api:bootstrap
+pnpm dev
 ```
 
-La CI (GitHub Actions, `.github/workflows/ci.yml`) exécute exactement cette chaîne sur
-`postgres:17` : install → migrations → typecheck → lint → tests e2e API → tests web → builds.
-**Aucun déploiement automatique en production à cette étape.**
+- Web : <http://localhost:5173>
+- Connexion administrateur : <http://localhost:5173/login>
+- API : <http://localhost:3000/api>
+- Santé : <http://localhost:3000/api/health/live> et `/api/health/ready`
 
-## 5. Sécurité — points clés
+Le compte initial est créé uniquement depuis les variables d'environnement. Le bootstrap ne crée pas de compte universel et n'écrase pas un compte existant.
 
-- Mots de passe administrateur : **Argon2id** (`@node-rs/argon2`), jamais de mot de passe en
-  clair, jamais de compte universel ; initialisation par variables d'environnement uniquement.
-- Jetons : access JWT 15 min ; refresh **rotatif** stocké haché (SHA-256) — la déconnexion
-  **révoque la session en base**, le jeton encore valide en signature est refusé aussitôt.
-- Verrouillage du compte après échecs répétés (par e-mail) + limitation de débit sur `/auth/login`.
-- Rôles : `SUPER_ADMIN`, `ADMIN`, `SUPPORT` — appliqués côté serveur par une garde globale.
-- Validation d'environnement au démarrage : en production, `SIMULATION_MODE=true` **refuse de
-  démarrer** ; secrets de développement refusés.
-- Secrets uniquement dans `.env` (gitignoré) ; `.env.example` versionné sans valeur sensible.
-- Journal d'audit des opérations sensibles (créations, modifications, révocations, connexions).
-- Helmet + validation systématique des entrées (whitelist) + erreurs normalisées sans fuite
-  technique.
-- Le temps officiel ne vient JAMAIS du navigateur : seul le serveur calcule (voir
-  [docs/timer-engine.md](docs/timer-engine.md)).
-- **Portail captif (PROMPT 04)** : URL de retour validée côté serveur (schéma http/https, pas
-  d'userinfo, hostname ≤ 253, pas de boucle) et jamais ouverte automatiquement ; whitelist
-  stricte des paramètres Hotspot (MAC/IP/identifiants) ; `hotspotLoginUrl` stocké mais jamais
-  renvoyé ; origine non approuvée → 403 `CSRF_SUSPECT` ; limitation de débit propre au portail
-  (30/min/IP par défaut, en plus du throttleur global) ; URL publique provisoire refusée en
-  production (https + domaine public exigés) ; aucun mot de passe Wi-Fi publié sans
-  configuration explicite de l'exploitant.
+## Fonctionnalités présentes
 
-## 6. Invariants métier garantis
+- Connexion administrateur, rôles `SUPER_ADMIN`, `ADMIN`, `SUPPORT`, hash Argon2id, protection contre les tentatives répétées, refresh rotatif/révocable et audit.
+- Forfaits administrables avec brouillons, publication, désactivation et archivage; aucun prix commercial définitif n'est inclus.
+- Une validité calendaire facultative commence à la confirmation du paiement ou à la première connexion, selon le forfait; elle ne prolonge jamais le temps acheté.
+- Tableau de bord lisant les statistiques réelles de PostgreSQL, avec un bandeau de simulation permanent.
+- Portail client React accessible sous `/portal` : accueil, forfaits actifs de l'API, récapitulatif, paiement visuel, état d'accès et aide.
+- L'espace client et l'administration sont routés séparément; le portail ne déclenche pas la restauration de session administrateur.
+- Comptes clients créés après vérification OTP, sessions séparées par cookie HttpOnly, achats et accès filtrés selon le client authentifié, historique de session, changement de numéro vérifié et gestion client réservée aux administrateurs.
+- L'OTP est un fournisseur de test uniquement : aucun SMS ni paiement réel. Le code est affiché seulement en mode simulation hors production; consultez [docs/customer-accounts-otp.md](docs/customer-accounts-otp.md) avant tout déploiement.
+- Les forfaits et états API sont validés à l'exécution côté client. Les erreurs, délais d'attente et réponses invalides sont présentés sans réponse positive de remplacement.
+- Le récapitulatif vérifie le forfait côté serveur; un client authentifié peut créer une commande `PENDING` avec snapshot commercial. Le paiement reste une démonstration d'interface, sans transaction de paiement ni droit d'accès.
+- Les paiements prennent en charge un adaptateur CinetPay côté serveur et un simulateur mock isolé. Aucun fournisseur réel n'est utilisé par défaut; une confirmation crée un droit d'accès sans activation réseau réelle.
+- Le moteur d'accès fournit des états stricts, une liaison réseau hachée à un seul appareil, des événements, des tâches persistantes et un fournisseur mock. Aucun routeur ni autorisation Internet réelle n'est piloté.
+- Le chronomètre conserve le temps dans PostgreSQL, consomme uniquement les sessions actives et stocke chaque mouvement dans un ledger. Aucun routeur réel n'alimente encore les sessions.
+- Le tableau de bord central agrège les clients, commandes, paiements confirmés, sessions, alertes et santé des services depuis PostgreSQL; les routeurs, RADIUS et WireGuard absents restent clairement non configurés.
+- L'état d'accès est lu du serveur de simulation sans décompte local. La réponse expose les durées, l'heure de session et uniquement l'état du lien appareil, jamais son identifiant.
+- Le portail valide côté serveur les paramètres reconnus d'un contexte Hotspot simulé, supprime les paramètres de l'URL visible et n'authentifie ni client ni routeur.
+- L'URL de retour est optionnelle et validée contre une allowlist exacte; aucune redirection vers cette URL n'est exécutée.
+- La page admin `/admin/portal-qr` génère localement un QR de portail à partir de `PORTAL_PUBLIC_URL` et un QR Wi-Fi après saisie/confirmation locale. Aucun mot de passe Wi-Fi n'est transmis à l'API ou persisté.
+- Achat et paiement **simulés** réservés au mode développement/test.
+- Machine d'accès côté serveur `READY → ACTIVE ↔ PAUSED → EXPIRED`, révocation administrative, journaux d'événements et calcul du temps restant à partir de l'horloge serveur.
+- Liaison du forfait à un identifiant d'appareil opaque dont seule l'empreinte est stockée; la MAC n'est pas utilisée comme preuve d'identité.
+- Une seule session ouverte par droit, contrainte partielle PostgreSQL, verrous transactionnels et événements idempotents.
+- Adaptateur réseau simulé qui répond explicitement `internetAccess: false`.
 
-1. Un achat → **un** accès actif (`access_passes.purchase_id` UNIQUE en base).
-2. Un paiement confirmé ne peut pas être traité deux fois (`payments.external_reference` UNIQUE).
-3. Un forfait ne peut pas servir deux appareils à la fois (liaison `device_bindings` + verrou
-   transactionnel + index unique partiel « une session OPEN par forfait »).
-4. Le temps restant ne peut jamais être négatif (CHECK `remaining_seconds >= 0` + plafonnement applicatif).
-5. Un forfait expiré ne redevient pas actif (machine à états à états terminaux ; révocation admin seule exception).
-6. Une session suspendue ne consomme plus de temps (le restant est figé en base à la pause).
-7. Chaque changement d'état est enregistré (session_events + audit_logs).
-8. Le navigateur ne décide jamais du temps restant (aucun endpoint n'accepte une durée cliente).
-9. Toutes les opérations financières sont tracées (purchases + payments + audit).
-10. Les opérations multi-tables sont atomiques (transactions Prisma + verrous `FOR UPDATE`).
+### Routes REST de l'étape
 
-## 7. Documentation complémentaire
+| Route | Accès | Rôle |
+| --- | --- | --- |
+| `POST /api/auth/login` | Public, limité en débit | — |
+| `POST /api/auth/refresh` / `POST /api/auth/logout` | Cookie HttpOnly + origine autorisée | — |
+| `GET /api/auth/me` | Bearer access token | Admin authentifié |
+| `POST /api/auth/admins` | Bearer access token | `SUPER_ADMIN` |
+| `POST /api/customer-auth/request-otp` | Public, limité en débit | — |
+| `POST /api/customer-auth/verify-otp` | OTP de test + origine web autorisée | — |
+| `POST /api/customer-auth/logout` | Cookie client + origine web autorisée | — |
+| `GET /api/customer/me` | Cookie client HttpOnly | Client authentifié |
+| `POST /api/customer/me/purchases` | Cookie client + origine web autorisée | Prépare une commande `PENDING` à partir d'un forfait actif |
+| `GET /api/customer/me/purchases` | Cookie client HttpOnly | Client authentifié, données propres |
+| `GET /api/customer/me/purchases/:id` | Cookie client HttpOnly | Client propriétaire uniquement, données snapshot |
+| `POST /api/customer/me/purchases/:id/payments` | Cookie client + origine web autorisée | Initialise une tentative de paiement |
+| `GET /api/customer/me/payments/:id` | Cookie client HttpOnly | Statut vérifié côté serveur |
+| `POST /api/customer/me/payments/:id/simulate/:status` | Cookie client + origine web autorisée | Simulation mock uniquement |
+| `GET /api/customer/me/access-passes` | Cookie client HttpOnly | Client authentifié, temps serveur |
+| `GET /api/customer/me/sessions` | Cookie client HttpOnly | Client authentifié, historique propre |
+| `POST /api/customer/me/phone/otp` / `PATCH /api/customer/me/phone` | Cookie client + origine web autorisée | Client authentifié, OTP de test |
+| `GET /api/admin/customers` / `GET /api/admin/customers/:id` | Bearer access token | `ADMIN`, `SUPER_ADMIN` |
+| `PATCH /api/admin/customers/:id/status` / `POST /api/admin/customers/:id/notes` | Bearer access token | `ADMIN`, `SUPER_ADMIN`; actions auditées |
+| `GET /api/plans` | Public | — |
+| `GET /api/plans/:id` | Public | Détail d'un forfait actif |
+| `POST /api/admin/plans` et `GET/PATCH /api/admin/plans/:id` | Bearer access token | `SUPER_ADMIN`, `ADMIN` |
+| `GET /api/admin/plans` et `PATCH /api/admin/plans/:id/status` | Bearer access token | `SUPER_ADMIN`, `ADMIN` |
+| `POST /api/admin/plans/:id/duplicate` | Bearer access token | `SUPER_ADMIN`, `ADMIN`; copie créée en brouillon |
+| `POST /api/plans` | Bearer access token | `SUPER_ADMIN`, `ADMIN`; création historique en brouillon |
+| `GET /api/portal/config` | Public | — |
+| `POST /api/portal/context` | Public, limité en débit; simulation seulement | — |
+| `GET /api/portal/admin-config` | Bearer access token | `SUPER_ADMIN`, `ADMIN` |
+| `POST /api/plans` | Bearer access token | `SUPER_ADMIN`, `ADMIN` |
+| `GET /api/dashboard/stats` | Bearer access token | Admin authentifié |
+| `GET /api/admin/payments` / `GET /api/admin/payments/:id` | Bearer access token | `SUPER_ADMIN`, `ADMIN` |
+| `POST /api/admin/payments/:id/verify` | Bearer access token | Vérification fournisseur auditée |
+| `GET /api/customer/me/access-passes` / `GET /api/customer/me/access-passes/:id` | Cookie client HttpOnly | Accès propres avec état, appareil masqué et événements |
+| `POST /api/customer/me/access-passes/:id/bind-device` | Cookie client + origine web autorisée | Associe un identifiant réseau vérifié côté backend |
+| `POST /api/customer/me/access-passes/:id/request-connection` | Cookie client + origine web autorisée | Crée une tâche mock de provisioning |
+| `GET /api/admin/access-passes` / `GET /api/admin/access-passes/:id` | Bearer access token | `SUPER_ADMIN`, `ADMIN` |
+| `POST /api/admin/access-passes/:id/suspend` | Bearer access token | Suspension auditable |
+| `POST /api/admin/access-passes/:id/revoke` | Bearer access token | Révocation auditable |
+| `POST /api/admin/access-passes/:id/reset-device` | Bearer access token | Réinitialisation de l’association appareil |
+| `GET /api/admin/access-jobs` / `POST /api/admin/access-jobs/:id/retry` | Bearer access token | Consultation et relance des tâches |
+| `POST /api/webhooks/payments/cinetpay` | Webhook public limité | Notification CinetPay validée |
+| `POST /api/simulation/purchases` | Développement/test seulement | — |
+| `POST /api/simulation/access/:id/connect` | Développement/test seulement | — |
+| `POST /api/simulation/access/:id/disconnect` | Développement/test seulement | — |
+| `POST /api/simulation/access/:id/exhaust` | Développement/test seulement | — |
+| `GET /api/simulation/access/:id` | Développement/test seulement | — |
+| `POST /api/admin/access/:id/revoke` | Bearer access token | `SUPER_ADMIN`, `ADMIN` |
 
-- [docs/architecture.md](docs/architecture.md) — décisions d'architecture (issue du PROMPT 01).
-- [docs/api.md](docs/api.md) — endpoints, codes d'erreur, exemples.
-- [docs/timer-engine.md](docs/timer-engine.md) — machine à états du moteur de temps.
-- [docs/simulation.md](docs/simulation.md) — ce qui est réel, ce qui est simulé.
-- [docs/portail.md](docs/portail.md) — interface client du PROMPT 03 : écrans, composants, décisions.
-- [docs/integration-mikrotik.md](docs/integration-mikrotik.md) — **PROMPT 04** : préparation de
-  l'intégration MikroTik RouterOS v7 (servlet Hotspot, variables, walled garden, RADIUS).
-- [docs/walled-garden.md](docs/walled-garden.md) — **PROMPT 04** : liste minimale des domaines
-- [docs/comptes-clients.md](docs/comptes-clients.md) — **PROMPT 05** : comptes clients,
-  authentification OTP, espace « Mon compte », console Clients, protection des données.
-- [docs/forfaits.md](docs/forfaits.md) — **PROMPT 06** : gestion commerciale des forfaits,
-  statuts, snapshots d'achat, parcours de commande, validité calendaire.
-  autorisés avant authentification.
+La simulation d'achat crée un paiement `SIMULATED` confirmé et un droit d'accès dans une transaction. Elle ne contacte aucun fournisseur. Les endpoints de simulation refusent de fonctionner si `SIMULATION_MODE` n'est pas `true` ou si `NODE_ENV=production`.
 
-## 8. Feuille de route (prochaines étapes)
+### Portail client — PROMPT 03
 
-| Étape | Contenu prévu |
+| Route web | Écran |
 | --- | --- |
-| PROMPT 03 (fait) | Interface client du portail : 6 écrans, composants réutilisables, états d'interface de paiement |
-| PROMPT 04 (fait) | Portail captif : contexte de navigation, URL de retour validée, secours navigateur captif, QR portail + QR Wi-Fi, walled garden documenté |
-| 05 | Vrais paiements Mobile Money (Orange, MTN, Wave) + webhooks + réconciliation |
-| 06 | Intégration réseau : RADIUS + MikroTik RouterOS v7 (hAP ac² ou équivalent) |
-| 07 | Tunnel WireGuard routeur ↔ cloud |
-| 08+ | Exploitation, sauvegardes, supervision, déploiement public |
+| `/portal` | Accueil du réseau |
+| `/portal/plans` | Forfaits actifs chargés depuis `GET /api/plans` |
+| `/portal/checkout?planId=…` | Récapitulatif revalidé contre les forfaits actifs |
+| `/portal/payment?purchaseId=…` | Commande authentifiée en attente; choix visuel d'Orange Money, MTN Mobile Money ou Wave |
+| `/portal/session` | Consultation de `GET /api/simulation/access/:id` (développement/test seulement) et aperçu local des états |
+| `/portal/help` | Aide, conditions et informations de contact sans coordonnées inventées |
+
+La préparation crée uniquement une commande `PENDING` pour le client authentifié; elle ne crée ni paiement ni droit d'accès et ne contacte aucun fournisseur Mobile Money. Les états de paiement sont locaux et ne peuvent pas confirmer un règlement. L'endpoint distinct `POST /api/simulation/purchases` reste réservé au développement/test et crée un paiement et un accès explicitement simulés.
+
+### Portail captif et QR — PROMPT 04
+
+La page `/portal` accepte uniquement un petit ensemble de paramètres de contexte reconnus, les valide via l'API et les retire ensuite de la barre d'adresse. Les valeurs sont non fiables, non persistées et n'activent aucun accès. Les paramètres d'authentification Hotspot/CHAP ne sont pas acceptés. Le détail des paramètres, variables d'environnement, contraintes d'URL de retour, Walled Garden et préparation RouterOS v7/RADIUS est dans [docs/captive-portal-mikrotik.md](docs/captive-portal-mikrotik.md).
+
+La page `/admin/portal-qr` est protégée par les rôles `ADMIN` et `SUPER_ADMIN`. Les QR sont générés dans le navigateur, sans service tiers. Le QR de portail exige une URL HTTPS publique configurée; le QR Wi-Fi nécessite une confirmation explicite et ne fait pas office d'autorisation d'accès Internet. Les parcours restent simulés et n'ont pas été testés sur un routeur réel ou un assistant captif mobile. Aucune capture d'écran navigateur authentique n'est incluse.
+
+### Comptes clients — PROMPT 05
+
+| Route web | Écran |
+| --- | --- |
+| `/portal/account/login` | Demande et vérification OTP; code affiché uniquement en mode test |
+| `/portal/account` | Profil masqué, achats, accès, temps fourni par le serveur, déconnexion et changement de numéro |
+| `/portal/account/history` | Historique paginé des achats et événements de session |
+| `/admin/customers` | Recherche et liste de clients pour `ADMIN` et `SUPER_ADMIN` |
+| `/admin/customers/:id` | Fiche, suspension/réactivation, notes et audit |
+
+Le compte est lié au numéro normalisé en E.164; le préfixe par défaut est `+225`. Les données de compte et toutes les consultations d'achats/d'accès sont autorisées à partir de la session serveur, jamais d'un identifiant client fourni par le navigateur. Les numéros restent masqués dans les réponses et vues administratives. La connexion par OTP, y compris le changement vérifié de numéro, est simulée et ne constitue pas une preuve réelle de possession tant qu'un fournisseur SMS n'est pas intégré. Configuration, contrôles et limitations sont détaillés dans [docs/customer-accounts-otp.md](docs/customer-accounts-otp.md).
+
+### Gestion des forfaits — PROMPT 06
+
+L'administration des forfaits, les statuts, les snapshots de commande, les routes et les limites des paramètres réseau sont décrits dans [docs/plan-management.md](docs/plan-management.md). La migration `20261211122400_plan_management` conserve les références historiques et ne doit être appliquée qu'après validation de la cible de base.
+
+## Base de données et tests
+
+Compose crée les bases `wifi_platform` et `wifi_platform_test`. Appliquez la migration de test, puis lancez les tests contre **la base de test uniquement** :
+
+```bash
+DATABASE_URL="postgresql://wifi:wifi_local_dev_only@localhost:5432/wifi_platform_test" pnpm db:migrate:deploy:test
+DATABASE_URL="postgresql://wifi:wifi_local_dev_only@localhost:5432/wifi_platform_test" pnpm test:e2e
+pnpm test:web
+pnpm typecheck
+pnpm lint
+DATABASE_URL="postgresql://wifi:wifi_local_dev_only@localhost:5432/wifi_platform_test" pnpm verify
+```
+
+`pnpm verify` exécute typecheck, lint, tests e2e API, tests web et builds. Les tests e2e vérifient explicitement que `DATABASE_URL` cible `wifi_platform_test`; ils échouent sinon. Les tests manipulent des données de test et ne doivent pas être dirigés vers une base partagée ou de production.
+
+Si un volume Compose préexistant a été initialisé avant la création de `wifi_platform_test`, créez cette base une seule fois avec `docker compose -f infrastructure/docker/docker-compose.yml exec postgres createdb -U wifi wifi_platform_test`. `pnpm db:down` arrête Compose; les données persistent dans son volume.
+
+## Commandes
+
+| Commande | Description |
+| --- | --- |
+| `pnpm dev` | API et interface web |
+| `pnpm build` | Builds des workspaces |
+| `pnpm typecheck` / `pnpm lint` | Vérification TypeScript / ESLint |
+| `pnpm db:up` / `pnpm db:down` | PostgreSQL local via Compose |
+| `pnpm db:generate` | Génération du client Prisma |
+| `pnpm db:migrate:dev` | Créer une migration locale |
+| `pnpm db:migrate:deploy` | Appliquer les migrations à la base indiquée par `DATABASE_URL` |
+| `pnpm db:migrate:deploy:test` | Même migration, avec `DATABASE_URL` pointant sur la base de test |
+| `pnpm api:bootstrap` | Créer le premier super administrateur depuis l'environnement |
+| `pnpm test:e2e` / `pnpm test:web` | Tests API avec PostgreSQL / tests React |
+| `pnpm verify` | Ensemble des vérifications et builds |
+
+## Hors périmètre et suite
+
+Les paiements réels, leurs webhooks, la redirection/authentification Hotspot de production, la liaison RADIUS, l'API RouterOS, le tunnel WireGuard, les sauvegardes Cloud et le déploiement public ne sont pas implémentés. Aucun paiement ne peut autoriser l'accès Internet à cette étape. L'API d'administration du routeur ne doit pas être exposée sur Internet.
+
+Avant toute intégration réelle, valider le matériel réseau et la version RouterOS, les comptes sandbox, le parcours d'identité/récupération d'appareil, la politique de durée/tolérance, le domaine HTTPS public, la configuration Walled Garden et les exigences d'exploitation. La base actuelle permet de poursuivre l'interface et les parcours portail sans prétendre qu'une intégration réelle existe.
